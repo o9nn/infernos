@@ -7,6 +7,10 @@ on:
     branches: [ main, develop ]
   workflow_dispatch:
 
+env:
+  # Opt into Node.js 24 for all actions before the June 16 2026 forced migration
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: true
+
 jobs:
   build-inferno:
     name: Build Inferno OS
@@ -22,7 +26,7 @@ jobs:
           
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           submodules: recursive
       
@@ -45,10 +49,21 @@ jobs:
           cd ${{ github.workspace }}
           
           # Set up mkconfig with proper paths for CI
-          sed -i 's|ROOT=/usr/inferno|ROOT=${{ github.workspace }}|' mkconfig
+          # Replace ROOT= regardless of the current value (handles both default and previously-hardcoded paths)
+          sed -i 's|^ROOT=.*|ROOT=${{ github.workspace }}|' mkconfig
           sed -i 's|SYSHOST=Plan9|SYSHOST=${{ matrix.syshost }}|' mkconfig
           sed -i 's|#OBJTYPE=386|OBJTYPE=${{ matrix.objtype }}|' mkconfig
           sed -i 's|OBJTYPE=\$objtype|OBJTYPE=${{ matrix.objtype }}|' mkconfig
+
+          # emu/port sources require $ROOT/$SYSTARG/$OBJTYPE/include/emu.h.
+          # If the repo already ships a host-specific emu.h (e.g. Linux/386),
+          # use it as-is; otherwise fall back to the Plan9 header for the same
+          # architecture.
+          mkdir -p "${{ github.workspace }}/${{ matrix.syshost }}/${{ matrix.objtype }}/include"
+          if [ ! -f "${{ github.workspace }}/${{ matrix.syshost }}/${{ matrix.objtype }}/include/emu.h" ]; then
+            cp "${{ github.workspace }}/Plan9/${{ matrix.objtype }}/include/emu.h" \
+               "${{ github.workspace }}/${{ matrix.syshost }}/${{ matrix.objtype }}/include/emu.h"
+          fi
           
           echo "Updated mkconfig:"
           cat mkconfig
@@ -97,13 +112,11 @@ jobs:
       - name: Verify git state is clean
         run: |
           cd ${{ github.workspace }}
-          
-          # mkconfig is intentionally edited by the 'Configure mkconfig for CI'
-          # step (sed -i edits to ROOT/SYSHOST/OBJTYPE) and the mk binary is
-          # rebuilt by makemk.sh, so restore both before the cleanliness check.
-          git checkout -- mkconfig 2>/dev/null || true
-          git checkout -- ${{ matrix.syshost }}/${{ matrix.objtype }}/bin/mk 2>/dev/null || true
-          
+
+          # mkconfig is edited by the 'Configure mkconfig for CI' step (sed -i
+          # on ROOT/SYSHOST/OBJTYPE), so restore it before the cleanliness check.
+          git restore mkconfig
+
           # Check for uncommitted changes
           if ! git diff --quiet; then
             echo 'ERROR: Git working directory was not clean after build'
@@ -128,7 +141,7 @@ jobs:
           fi
       
       - name: Upload build artifacts
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: inferno-build-${{ matrix.syshost }}-${{ matrix.objtype }}
           path: |
@@ -142,20 +155,21 @@ jobs:
     
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
       
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       
       - name: Run Python tests
         run: |
           cd ${{ github.workspace }}/python
+          mkdir -p test-results
           python3 tests/run_tests.py
       
       - name: Upload test results
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         if: always()
         with:
           name: python-test-results
@@ -169,12 +183,12 @@ jobs:
     
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           submodules: recursive
       
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: inferno-build-Linux-386
           path: Linux/386/
@@ -197,7 +211,7 @@ jobs:
           cd ${{ github.workspace }}
           
           # Configure mkconfig
-          sed -i 's|ROOT=/usr/inferno|ROOT=${{ github.workspace }}|' mkconfig
+          sed -i 's|^ROOT=.*|ROOT=${{ github.workspace }}|' mkconfig
           sed -i 's|SYSHOST=Plan9|SYSHOST=Linux|' mkconfig
           sed -i 's|#OBJTYPE=386|OBJTYPE=386|' mkconfig
           sed -i 's|OBJTYPE=\$objtype|OBJTYPE=386|' mkconfig
@@ -240,18 +254,18 @@ jobs:
     
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           submodules: recursive
       
       - name: Download build artifacts
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: inferno-build-Linux-386
           path: Linux/386/
       
       - name: Set up Python
-        uses: actions/setup-python@v4
+        uses: actions/setup-python@v6
         with:
           python-version: '3.11'
       
@@ -269,7 +283,7 @@ jobs:
             build-essential
           
           # Configure mkconfig
-          sed -i 's|ROOT=/usr/inferno|ROOT=${{ github.workspace }}|' mkconfig
+          sed -i 's|^ROOT=.*|ROOT=${{ github.workspace }}|' mkconfig
           sed -i 's|SYSHOST=Plan9|SYSHOST=Linux|' mkconfig
           sed -i 's|#OBJTYPE=386|OBJTYPE=386|' mkconfig
           sed -i 's|OBJTYPE=\$objtype|OBJTYPE=386|' mkconfig
@@ -303,16 +317,16 @@ jobs:
           cd ${{ github.workspace }}
           echo "# Test Report" > test-report.md
           echo "" >> test-report.md
-          echo "## Build Status: ✅ PASSED" >> test-report.md
-          echo "## Python Tests: ✅ PASSED" >> test-report.md
-          echo "## Integration Tests: ✅ PASSED" >> test-report.md
+          echo "## Build Status: PASSED" >> test-report.md
+          echo "## Python Tests: PASSED" >> test-report.md
+          echo "## Integration Tests: PASSED" >> test-report.md
           echo "" >> test-report.md
           echo "Build completed successfully on $(date)" >> test-report.md
           
           cat test-report.md
       
       - name: Upload test report
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: integration-test-report
           path: test-report.md
